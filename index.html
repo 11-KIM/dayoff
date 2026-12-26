@@ -485,6 +485,56 @@ $('now').addEventListener('click',()=>{ym=nowYm();build()});
 // ---- 연결: 링크의 # 뒤에 데이터베이스 주소와 비밀 열쇠가 들어 있어요 ----
 const LINK=/^#?([a-z0-9-]+(?:\.[a-z0-9-]+)?\.(?:firebaseio\.com|firebasedatabase\.app))\/([A-Za-z0-9]{24,64})$/;
 let base='',es=null,data={},retry=0,slow=0;
+// 짧은 링크: #프로젝트/코드10자. 코드로 만든 자리(rooms/<코드의 해시>/to)에 진짜 열쇠를 적어 두고 찾아가요
+const HOME='';  // 데이터베이스 주소를 여기에 적으면 링크가 #코드10자만 남아요
+const ENDS=[['','-default-rtdb.asia-southeast1.firebasedatabase.app'],['~e','-default-rtdb.europe-west1.firebasedatabase.app'],['~u','-default-rtdb.firebaseio.com']];
+const SHORT=/^#?(?:([a-z0-9.-]+)(~[eu])?\/)?([a-z2-9]{10})$/, KEY=/^[A-Za-z0-9]{24,64}$/;
+const mint=n=>[...crypto.getRandomValues(new Uint8Array(n))].map(b=>'abcdefghijkmnpqrstuvwxyz23456789'[b%32]).join('');
+function shortOf(host,code){
+  if(host===HOME)return code;
+  const e=ENDS.find(x=>host.endsWith(x[1]));
+  return(e?host.slice(0,-e[1].length)+e[0]:host)+'/'+code;
+}
+function hostOf(m){
+  if(!m[1])return HOME;
+  return m[1].includes('.')?m[1]:m[1]+ENDS.find(x=>x[0]===(m[2]||''))[1];
+}
+async function seat(code){
+  const k=await crypto.subtle.importKey('raw',new TextEncoder().encode(code),'PBKDF2',false,['deriveBits']);
+  const b=await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:new TextEncoder().encode('our-leave'),iterations:100000},k,160);
+  return[...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('');
+}
+// 달력을 처음 불러온 뒤 한 번: 짧은 코드가 없으면 만들고 주소창도 바꿔요. 실패하면 긴 링크를 그대로 써요
+let shortened=false;
+async function shorten(){
+  if(shortened)return;shortened=true;
+  try{
+    const[,host,key]=LINK.exec(here);
+    let code=data.short;
+    if(!/^[a-z2-9]{10}$/.test(code||'')){
+      code=mint(10);
+      const p=await fetch(`https://${host}/rooms/${await seat(code)}/to.json`,{method:'PUT',body:JSON.stringify(key)});
+      if(!p.ok)throw p.status;
+      const q=await fetch(`${base}/short.json`,{method:'PUT',body:JSON.stringify(code)});
+      if(!q.ok)throw q.status;
+    }
+    share=shortOf(host,code);store.set('short',share);history.replaceState(null,'','#'+share);
+  }catch(e){}
+}
+let here='',share='';
+async function open(hash){
+  const h=hash.replace(/^#/,'');
+  if(LINK.test(h))return start(h);
+  const saved=store.get('link')||'';
+  if(store.get('short')===h&&LINK.test(saved))return start(saved);
+  const m=SHORT.exec(h),host=hostOf(m);
+  try{
+    if(!LINK.test(host+'/'+'a'.repeat(24)))throw 0;
+    const g=await fetch(`https://${host}/rooms/${await seat(m[3])}/to.json`),key=g.ok?await g.json():null;
+    if(typeof key==='string'&&KEY.test(key))return start(host+'/'+key);
+    toast('이 링크로 달력을 찾지 못했어요. 공유받은 링크를 다시 확인해 주세요.');
+  }catch(e){toast('연결하지 못했어요. 인터넷 연결을 확인하고 새로고침해 주세요.')}
+}
 function take(){
   const v=data&&typeof data==='object'?data:{};
   for(const w in NAMES)if(typeof v.names?.[w]==='string'&&v.names[w])NAMES[w]=v.names[w].slice(0,8);
@@ -499,7 +549,7 @@ function take(){
     const o={};for(const k in SLOT)if(VAL.includes(x[k]))o[k]=x[k];
     rm.set(d,o);
   }
-  L=m;R=rm;ready=true;paint();paintWeek();
+  L=m;R=rm;ready=true;paint();paintWeek();shorten();
 }
 function put(path,val,merge){
   const ks=path.split('/').filter(Boolean);
@@ -524,7 +574,7 @@ addEventListener('online',()=>base&&connect());
 const pageUrl=()=>location.origin+location.pathname;
 async function copy(t){try{await navigator.clipboard.writeText(t);return true}catch(e){return false}}
 function start(link){
-  const m=LINK.exec(link);base=`https://${m[1]}/rooms/${m[2]}`;
+  const m=LINK.exec(link);here=share=m[1]+'/'+m[2];base=`https://${m[1]}/rooms/${m[2]}`;
   store.set('link',m[1]+'/'+m[2]);
   $('setup').hidden=true;$('app').hidden=false;show(tab);build();buildWeek();connect();
 }
@@ -535,7 +585,7 @@ $('nform').addEventListener('submit',e=>{
   write('names',v);toast('이름을 바꿨어요.');
 });
 $('share').addEventListener('click',async()=>{
-  const url=pageUrl()+'#'+store.get('link');
+  const url=pageUrl()+'#'+share;
   if(navigator.share)try{return await navigator.share({title:'우리 연차',url})}catch(e){if(e.name==='AbortError')return}
   toast(await copy(url)?'링크를 복사했어요. 메신저에 붙여넣어 보내세요.':'주소창의 주소를 길게 눌러 복사해 주세요.');
 });
@@ -543,7 +593,7 @@ $('cprules').addEventListener('click',async()=>{$('cprules').textContent=await c
 $('form').addEventListener('submit',async e=>{
   e.preventDefault();$('err').textContent='';
   const host=$('f-db').value.trim().replace(/^https?:\/\//,'').replace(/\/.*$/,'').toLowerCase();
-  const key=[...crypto.getRandomValues(new Uint8Array(32))].map(b=>'abcdefghijkmnpqrstuvwxyz23456789'[b%32]).join('');
+  const key=mint(32);
   if(!LINK.test(host+'/'+key))return $('err').textContent='주소가 firebaseio.com 또는 firebasedatabase.app으로 끝나는지 확인해 주세요.';
   $('f-go').disabled=true;
   try{
@@ -553,10 +603,11 @@ $('form').addEventListener('submit',async e=>{
   }catch(x){$('err').textContent='연결하지 못했어요. 주소와 인터넷 연결을 확인해 주세요.'}
   $('f-go').disabled=false;
 });
-addEventListener('hashchange',()=>{if(LINK.test(location.hash))location.reload()});
+const isLink=h=>LINK.test(h)||(SHORT.test(h)&&(h.includes('/')||!!HOME));
+addEventListener('hashchange',()=>{if(isLink(location.hash)&&location.hash!=='#'+share)location.reload()});
 {
-  const h=LINK.test(location.hash)?location.hash:'',v=store.get('link')||'';
-  if(h)start(h);
+  const v=store.get('link')||'';
+  if(isLink(location.hash))open(location.hash);
   else if(LINK.test(v)){history.replaceState(null,'','#'+v);start(v)}
   else $('setup').hidden=false;
 }
